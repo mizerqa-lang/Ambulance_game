@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Interaktywna Symulacja Karetki</title>
+<style>
+  body { margin:0; min-height:100dvh; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px;
+         background:#1a1a2e; color:#fff; font-family:'Segoe UI', sans-serif; }
+  .row { display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:8px; }
+  button { padding:10px 14px; font-weight:bold; border:2px solid transparent; border-radius:5px; background:#e94560; color:#fff; cursor:pointer; touch-action:manipulation; }
+  button.active { background:#0f3460; border-color:#00fff5; }
+  canvas { background:#2b2b2b; border-inline:6px solid #fff; width:auto; height:auto; max-width:95vw; max-height:65dvh; }
+  small { color:#aaa; text-align:center; padding:0 10px; }
+</style>
+</head>
+<body>
+  <div class="row">
+    <span>Prędkość: <strong id="speed">80</strong> km/h</span>
+    <span>Punkty: <strong id="score">0</strong></span>
+    <button id="btn-siren">Włącz syrenę (S)</button>
+    <button id="btn-horn">Klakson (spacja)</button>
+  </div>
+  <canvas id="sim" width="400" height="600"></canvas>
+  <div class="row">
+    <button data-key="ArrowLeft">◀</button>
+    <button data-key="ArrowUp">Gaz</button>
+    <button data-key="ArrowDown">Hamulec</button>
+    <button data-key="ArrowRight">▶</button>
+  </div>
+  <small>Strzałki: pas, gaz i hamulec. S: syrena. Spacja: klakson.</small>
+
+<script>
+const canvas = document.getElementById('sim');
+const ctx = canvas.getContext('2d');
+const speedEl = document.getElementById('speed');
+const btnSiren = document.getElementById('btn-siren');
+const lanes = [42, 175, 308]; // lewa krawędź auta o szerokości 50 px
+const amb = { lane:1, x:lanes[1], y:450, w:50, h:95, speed:8 };
+const keys = {};
+let traffic = [], roadOffset = 0, tick = 0, spawnTimer = 0;
+let audio = null, siren = null, score = 0;
+const scoreEl = document.getElementById('score');
+
+function initAudio() {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+}
+
+function tone(type, freq, gain) {
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = type; o.frequency.value = freq; g.gain.value = gain;
+  o.connect(g).connect(audio.destination);
+  o.start();
+  return o;
+}
+
+function toggleSiren() {
+  initAudio();
+  if (siren) {
+    clearInterval(siren.timer);
+    siren.osc.stop();
+    siren = null;
+  } else {
+    const osc = tone('sawtooth', 750, 0.1);
+    let high = true;
+    siren = { osc, timer: setInterval(() => {
+      high = !high;
+      osc.frequency.setTargetAtTime(high ? 750 : 580, audio.currentTime, 0.03);
+    }, 450) };
+  }
+  btnSiren.classList.toggle('active', !!siren);
+  btnSiren.textContent = siren ? 'Wyłącz syrenę (S)' : 'Włącz syrenę (S)';
+}
+
+function horn() {
+  initAudio();
+  const end = audio.currentTime + 0.4;
+  tone('sawtooth', 320, 0.12).stop(end);
+  tone('square', 400, 0.08).stop(end);
+  clearWay(300);
+}
+
+// Auta przed karetką robią korytarz życia:
+// lewy pas w lewo, środkowy i prawy w prawo
+function clearWay(range) {
+  traffic.forEach(c => {
+    if (c.y < amb.y && c.y > amb.y - range) c.pullOver = true;
+  });
+}
+
+function press(code) {
+  if (code === 'ArrowLeft' && amb.lane > 0) amb.lane--;
+  if (code === 'ArrowRight' && amb.lane < 2) amb.lane++;
+}
+
+addEventListener('keydown', e => {
+  if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+  keys[e.code] = true;
+  if (e.repeat) return;
+  press(e.code);
+  if (e.code === 'KeyS') toggleSiren();
+  if (e.code === 'Space') horn();
+});
+addEventListener('keyup', e => keys[e.code] = false);
+
+// blur() sprawia, że spacja nie klika ponownie ostatniego przycisku
+btnSiren.onclick = () => { toggleSiren(); btnSiren.blur(); };
+document.getElementById('btn-horn').onclick = e => { horn(); e.currentTarget.blur(); };
+document.querySelectorAll('[data-key]').forEach(b => {
+  const k = b.dataset.key;
+  b.onpointerdown = () => { keys[k] = true; press(k); };
+  b.onpointerup = b.onpointerleave = b.onpointercancel = () => keys[k] = false;
+});
+
+function spawnCar() {
+  if (traffic.some(c => c.y < 120)) return;
+  const lane = Math.floor(Math.random() * 3);
+  const colors = ['#3498db', '#95a5a6', '#e67e22', '#2ecc71', '#9b59b6'];
+  traffic.push({ lane, x:lanes[lane] + 3, y:-100, w:44, h:80, speed:3 + Math.random() * 2,
+                 color:colors[Math.floor(Math.random() * colors.length)], pullOver:false });
+}
+
+const hit = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+function update(dt) {
+  if (keys.ArrowUp) amb.speed = Math.min(18, amb.speed + 0.15 * dt);
+  if (keys.ArrowDown) amb.speed = Math.max(4, amb.speed - 0.2 * dt);
+  amb.x += (lanes[amb.lane] - amb.x) * 0.15 * dt;
+  roadOffset = (roadOffset + amb.speed * dt) % 60;
+  tick += dt;
+  score += amb.speed * dt / 60;
+  if ((spawnTimer += dt) >= 90) { spawnTimer = 0; spawnCar(); }
+  if (siren) clearWay(280);
+
+  traffic.forEach(c => {
+    c.y += (amb.speed - c.speed) * dt;
+    if (c.pullOver) c.x += ((c.lane === 0 ? 2 : 354) - c.x) * 0.08 * dt;
+    if (hit(amb, c)) { // kolizja: zwolnij i odepchnij auto do przodu
+      amb.speed = 4;
+      score = Math.max(0, score - 50);
+      c.y = amb.y - c.h - 1;
+      c.pullOver = true;
+    }
+  });
+  traffic = traffic.filter(c => c.y < 700 && c.y > -200);
+  speedEl.textContent = Math.round(amb.speed * 10);
+  scoreEl.textContent = Math.floor(score);
+}
+
+function box(x, y, w, h, color, r = 0) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h);
+  ctx.fill();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, 400, 600);
+  for (let y = roadOffset - 60; y < 600; y += 60) {
+    box(131, y, 4, 30, '#ddd');
+    box(265, y, 4, 30, '#ddd');
+  }
+  traffic.forEach(c => {
+    box(c.x, c.y, c.w, c.h, c.color, 8);
+    box(c.x + 5, c.y + 14, c.w - 10, 16, '#2c3e50');
+    box(c.x + 5, c.y + 58, c.w - 10, 10, '#2c3e50');
+  });
+
+  const { x, y, w, h } = amb;
+  box(x + 5, y + 5, w, h, 'rgba(0,0,0,.4)', 8);
+  box(x, y, w, h, '#fff', 8);
+  box(x + 6, y + 12, w - 12, 16, '#2c3e50');
+  box(x, y + 36, w, 12, '#e74c3c');
+  box(x + 21, y + 55, 8, 25, '#e74c3c');
+  box(x + 13, y + 63, 24, 8, '#e74c3c');
+
+  const flash = Math.floor(tick / 6) % 2 === 0;
+  [[8, flash], [28, !flash]].forEach(([dx, on]) => {
+    ctx.shadowColor = '#00a8ff';
+    ctx.shadowBlur = on && siren ? 25 : 0;
+    box(x + dx, y + 29, 14, 6, on && siren ? '#00a8ff' : '#002244');
+  });
+  ctx.shadowBlur = 0;
+}
+
+// dt = 1 odpowiada jednej klatce przy 60 Hz, więc tempo nie zależy od ekranu
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 16.67, 3);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
